@@ -1,12 +1,8 @@
 name: SEO AI visibility check
 
 on:
-  schedule:
-    # GitHub sometimes skips or delays scheduled runs, so there are backup times.
-    # Later tries exit right away if an earlier one already succeeded.
-    - cron: "5 14 1 * *"    # 1st of the month, 9:05 AM New York (winter)
-    - cron: "35 15 1 * *"
-    - cron: "20 14 2 * *"
+  # No schedule: the monthly AI search tracker is run by Grokbot (free, through the normal
+  # ChatGPT / Perplexity / Google sites). This stays available by hand if API keys are ever added.
   workflow_dispatch:
     inputs:
       dry_run:

@@ -15,7 +15,7 @@ on:
         default: false
 
 permissions:
-  contents: read
+  contents: write   # saves this week's topic pick and refresh list to the seo-data branch
   actions: read
 
 jobs:
@@ -35,6 +35,15 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: echo "go=$(python -m seo.guard week)" >> "$GITHUB_OUTPUT"
+      - name: Load saved data (seo-data branch)
+        if: steps.guard.outputs.go == 'run'
+        run: |
+          if git ls-remote --exit-code --heads origin seo-data >/dev/null; then
+            git fetch --depth=1 origin seo-data
+            git worktree add --detach seo-data FETCH_HEAD
+          else
+            git worktree add --orphan -b seo-data seo-data
+          fi
       - name: Run
         if: steps.guard.outputs.go == 'run'
         env:
@@ -44,6 +53,15 @@ jobs:
           GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
           DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && 'true' || 'false' }}
         run: python -m seo.weekly_report
+      - name: Save this week's data
+        if: steps.guard.outputs.go == 'run' && !(github.event_name == 'workflow_dispatch' && inputs.dry_run)
+        working-directory: seo-data
+        run: |
+          git add -A
+          if git diff --cached --quiet; then echo "Nothing new to save"; exit 0; fi
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -q -m "Weekly SEO data $(date +%Y-%m-%d)"
+          git push origin HEAD:refs/heads/seo-data
       - uses: actions/upload-artifact@v4
         if: always() && steps.guard.outputs.go == 'run'
         with:

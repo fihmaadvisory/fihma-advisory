@@ -34,6 +34,18 @@ CTR_FIX_MIN_IMPRESSIONS = 30
 CTR_FIX_MAX_CTR = 0.03
 RECENT_POST_DAYS = 60              # weekly email also lists index status of posts this new
 
+# Topic picker: searches where Google shows us but no page is really about them (homepage, about,
+# blog index, data page), so a dedicated post has the best shot. Brand searches are skipped.
+TOPIC_PICK_WINDOW_DAYS = 28
+TOPIC_PICK_MIN_IMPRESSIONS = 5
+NON_TOPIC_PAGES = {"/", "/about", "/blog", "/data", "/thank-you"}
+
+# Post refresher: flag a blog post when its last 28 days are clearly worse than the 28 before.
+REFRESH_WINDOW_DAYS = 28
+REFRESH_MIN_PREV_IMPRESSIONS = 50   # ignore posts too small to judge
+REFRESH_POSITION_DROP = 3.0         # average position got this much worse, or
+REFRESH_IMPRESSION_DROP = 0.40      # impressions fell this share
+
 # Index check: inspect each blog post this many days after its datePublished.
 INDEX_CHECK_AFTER_DAYS = 7
 

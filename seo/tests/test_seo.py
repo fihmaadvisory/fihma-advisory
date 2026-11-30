@@ -170,3 +170,31 @@ def test_guard_periods():
     old = [{"id": 1, "conclusion": "success", "run_started_at": "2026-11-30T12:10:00Z"}]
     assert not G.already_ran(old, now, "week", current_id=3)
     assert G.already_ran(old, now, "month", current_id=3) is False
+
+
+# ---- topic picker / post refresher ---------------------------------------------------------
+def test_topic_pick_prefers_searches_without_a_dedicated_page():
+    S = "https://fihmaadvisory.com"
+    rows = [
+        row(["ai for hvac companies", S + "/"], impressions=40, position=25.0),
+        row(["ai for hvac dispatch", S + "/about"], impressions=8, position=30.0),
+        row(["rfp automation tool", S + "/blog/rfp-automation-tool-case-study"], impressions=90, position=12.0),  # has a post
+        row(["fihma advisory", S + "/"], impressions=200, position=1.0),                                           # brand
+        row(["tiny", S + "/"], impressions=1, position=40.0),
+    ]
+    pick = W.topic_pick(rows)
+    assert pick["query"] == "ai for hvac companies" and pick["pages_now"] == ["/"]
+    assert [r["query"] for r in pick["related"]] == ["ai for hvac dispatch"]
+    assert W.topic_pick(rows, {"ai for hvac companies"})["query"] == "ai for hvac dispatch"
+
+
+def test_ranking_drops():
+    S = "https://fihmaadvisory.com/blog/"
+    prev = [row([S + "a"], 10, 200, 6.0), row([S + "b"], 5, 100, 8.0), row([S + "c"], 1, 20, 9.0),
+            row([S + "gone"], 3, 80, 9.0), row(["https://fihmaadvisory.com/"], 9, 500, 5.0)]
+    now = [row([S + "a"], 9, 190, 10.0),   # position 6 -> 10: flag
+           row([S + "b"], 5, 95, 8.5),     # fine
+           row([S + "c"], 0, 2, 30.0),     # too small before to judge
+           row(["https://fihmaadvisory.com/"], 0, 10, 50.0)]  # not a blog post
+    flagged = sorted(d["url"].rsplit("/", 1)[-1] for d in W.ranking_drops(now, prev))
+    assert flagged == ["a", "gone"]

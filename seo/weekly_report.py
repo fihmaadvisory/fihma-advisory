@@ -3,6 +3,9 @@ at positions 8-20 (page one's bottom and page two) that are worth turning into p
 from __future__ import annotations
 
 import io
+import json
+import os
+import re
 from datetime import date, datetime, timedelta
 
 from . import config as C
@@ -89,6 +92,70 @@ def ctr_fixes(rows: list[dict], max_pos: float = C.CTR_FIX_MAX_POSITION, min_imp
     return sorted(hits, key=lambda r: -r["impressions"])[:10]
 
 
+STOPWORDS = {"a", "an", "the", "for", "to", "of", "in", "and", "or", "my", "how", "what", "is", "are", "with",
+             "do", "does", "can", "i", "near", "me", "best", "on", "your", "you", "small", "business", "businesses"}
+
+
+def words(q: str) -> set[str]:
+    return {w for w in re.findall(r"[a-z0-9]+", q.lower()) if w not in STOPWORDS and len(w) > 2}
+
+
+def page_path(url: str) -> str:
+    return (url.replace(C.SITE_URL, "") or "/").rstrip("/") or "/"
+
+
+def topic_pick(rows: list[dict], already_picked: set[str] | None = None,
+               min_impr: int = C.TOPIC_PICK_MIN_IMPRESSIONS) -> dict | None:
+    """Next week's post: the biggest search (query, page rows) we show up for only through a
+    general page, plus related searches the same post should answer. Skips brand searches
+    and topics picked in earlier weeks."""
+    already = {q.lower() for q in (already_picked or set())}
+    by_query: dict[str, dict] = {}
+    for r in rows:
+        q = r["keys"][0]
+        if any(t in q.lower() for t in C.BRAND_TERMS) or q.lower() in already:
+            continue
+        agg = by_query.setdefault(q, {"query": q, "impressions": 0, "clicks": 0, "pos_x_impr": 0.0, "pages": set()})
+        agg["impressions"] += r.get("impressions", 0)
+        agg["clicks"] += r.get("clicks", 0)
+        agg["pos_x_impr"] += r.get("position", 0) * r.get("impressions", 0)
+        agg["pages"].add(page_path(r["keys"][1]))
+    candidates = [a for a in by_query.values()
+                  if a["impressions"] >= min_impr and a["pages"] <= C.NON_TOPIC_PAGES and words(a["query"])]
+    if not candidates:
+        return None
+    best = max(candidates, key=lambda a: (a["impressions"], -a["pos_x_impr"]))
+    related = sorted((a for a in by_query.values() if a is not best and len(words(a["query"]) & words(best["query"])) >= 1),
+                     key=lambda a: -a["impressions"])[:8]
+    return {
+        "query": best["query"], "impressions": int(best["impressions"]),
+        "position": round(best["pos_x_impr"] / best["impressions"], 1) if best["impressions"] else None,
+        "pages_now": sorted(best["pages"]),
+        "related": [{"query": a["query"], "impressions": int(a["impressions"])} for a in related],
+    }
+
+
+def ranking_drops(now_rows: list[dict], prev_rows: list[dict]) -> list[dict]:
+    """Blog posts whose last 28 days are clearly worse than the 28 before (rows keyed by page)."""
+    prev = {r["keys"][0]: r for r in prev_rows}
+    out = []
+    for r in now_rows + [p for k, p in prev.items() if k not in {x["keys"][0] for x in now_rows}]:
+        url = r["keys"][0]
+        path = page_path(url)
+        if not path.startswith("/blog/") or path == "/blog":
+            continue
+        before = prev.get(url)
+        if not before or before.get("impressions", 0) < C.REFRESH_MIN_PREV_IMPRESSIONS:
+            continue
+        after = r if r is not before else {"clicks": 0, "impressions": 0, "position": 0}
+        pos_drop = (after.get("position", 0) - before["position"]) if after.get("impressions") else 99
+        impr_drop = 1 - after.get("impressions", 0) / before["impressions"]
+        if pos_drop >= C.REFRESH_POSITION_DROP or impr_drop >= C.REFRESH_IMPRESSION_DROP:
+            out.append({"url": url, "before": {k: round(before.get(k, 0), 1) for k in ("clicks", "impressions", "position")},
+                        "after": {k: round(after.get(k, 0), 1) for k in ("clicks", "impressions", "position")}})
+    return out
+
+
 def pct_change(now: float, before: float) -> str:
     if before == 0:
         return "new" if now else "flat"
@@ -136,7 +203,8 @@ def chart_png(series: list[tuple[date, int, int]]) -> bytes:
 # ---- email -------------------------------------------------------------------------------
 def build_email(today: date, daily: list[tuple[date, int, int]], week: dict, prev: dict,
                 top: list[dict], ideas: list[dict], recent_index: list[tuple], dates: dict,
-                fixes: list[dict] | None = None) -> tuple[str, str, str]:
+                fixes: list[dict] | None = None, pick: dict | None = None,
+                drops: list[dict] | None = None) -> tuple[str, str, str]:
     rng = f"{dates['week_start']:%b %-d} to {dates['end']:%b %-d}"
     subject = f"Fihma SEO weekly: {week['clicks']} clicks, {week['impressions']} impressions ({rng})"
 
@@ -185,6 +253,26 @@ def build_email(today: date, daily: list[tuple[date, int, int]], week: dict, pre
               f"{r['clicks'] / r['impressions']:.1%}", f"{r['position']:.1f}"] for r in fixes],
         ))
 
+    body.append(H.h2("Next week's post"))
+    if pick:
+        pos = f", average position {pick['position']}" if pick.get("position") else ""
+        body.append(H.p(f"<b>{pick['query']}</b>: {pick['impressions']} impressions in the last "
+                        f"{C.TOPIC_PICK_WINDOW_DAYS} days{pos}, but no page on the site is about it "
+                        f"(Google shows {', '.join(pick['pages_now'])})."))
+        if pick["related"]:
+            body.append(H.p("Answer these in the same post: " + "; ".join(r["query"] for r in pick["related"]), muted=True))
+        body.append(H.p("A draft will be opened as a pull request on the site repo for you to review.", muted=True))
+    else:
+        body.append(H.p("No clear pick yet (not enough search data). Write about a question customers ask on calls.",
+                        muted=True))
+
+    if drops:
+        body.append(H.h2("Posts slipping in Google"))
+        body.append(H.p("Last 28 days vs the 28 before. A refresh draft will be opened as a pull request.", muted=True))
+        body.append(H.table(["Post", "Impressions before / now", "Position before / now"],
+                            [[page_path(d["url"]), f"{d['before']['impressions']:.0f} / {d['after']['impressions']:.0f}",
+                              f"{d['before']['position']} / {d['after']['position'] or '-'}"] for d in drops]))
+
     if recent_index:
         body.append(H.h2(f"Blog posts from the last {C.RECENT_POST_DAYS} days: indexed?"))
         rows = []
@@ -223,8 +311,32 @@ def main() -> None:
             except Exception as e:  # one failed inspection shouldn't block the weekly email
                 recent_index.append((post, {"error": f"check failed: {e}"[:120], "indexed": False}))
 
-    subject, html, text = build_email(today, daily, week, prev, top, ideas, recent_index, d, fixes)
+    picked_before = set()
+    hist = os.path.join(os.path.dirname(C.HISTORY_FILE) or ".", "topic_picks.txt")
+    if os.path.exists(hist):
+        picked_before = {line.split("\t", 1)[-1].strip() for line in open(hist) if line.strip()}
+    pick = topic_pick(qp_rows, picked_before)
+    r_end, r_mid = d["end"], d["end"] - timedelta(days=C.REFRESH_WINDOW_DAYS)
+    drops = ranking_drops(gsc.query(r_mid + timedelta(days=1), r_end, ["page"], row_limit=1000),
+                          gsc.query(r_mid - timedelta(days=C.REFRESH_WINDOW_DAYS - 1), r_mid, ["page"], row_limit=1000))
+    for drop in drops:
+        drop["top_queries"] = [{"query": r["keys"][0], "impressions": int(r["impressions"]), "position": round(r["position"], 1)}
+                               for r in sorted((x for x in qp_rows if x["keys"][1] == drop["url"]),
+                                               key=lambda x: -x["impressions"])[:10]]
+
+    subject, html, text = build_email(today, daily, week, prev, top, ideas, recent_index, d, fixes, pick, drops)
     preview_or_send(subject, html, text, C.RECIPIENTS, {"chart": chart_png(daily)})
+
+    # Saved for the weekly drafting agent (seo-data branch): what to write and what to refresh.
+    data_dir = os.path.dirname(C.HISTORY_FILE) or "."
+    if os.path.isdir(data_dir) and os.environ.get("DRY_RUN", "").lower() != "true":
+        with open(os.path.join(data_dir, "weekly_latest.json"), "w") as f:
+            json.dump({"date": today.isoformat(), "topic_pick": pick, "refresh": drops,
+                       "post_ideas": [{"query": r["keys"][0], "page": r["keys"][1], "impressions": int(r["impressions"]),
+                                       "position": round(r["position"], 1)} for r in ideas]}, f, indent=2)
+        if pick:
+            with open(hist, "a") as f:
+                f.write(f"{today.isoformat()}\t{pick['query']}\n")
 
 
 if __name__ == "__main__":
