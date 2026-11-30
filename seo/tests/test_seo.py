@@ -35,17 +35,26 @@ def test_totals_weights_position_by_impressions():
     assert abs(t["position"] - 12.5) < 1e-9
 
 
-def test_post_ideas_window_and_one_row_per_query():
+def test_post_ideas_window_floor_and_cannibalization():
     rows = [
         row(["ai consultant nj", "https://fihmaadvisory.com/"], impressions=50, position=9.2),
-        row(["ai consultant nj", "https://fihmaadvisory.com/about"], impressions=5, position=14.0),
+        row(["ai consultant nj", "https://fihmaadvisory.com/about"], impressions=12, position=14.0),
         row(["rfp tool", "https://fihmaadvisory.com/blog/x"], impressions=80, position=3.0),   # too high
         row(["3pl ai", "https://fihmaadvisory.com/blog/y"], impressions=20, position=21.0),    # too low
-        row(["ai for hvac", "https://fihmaadvisory.com/"], impressions=70, position=19.9),
+        row(["tiny", "https://fihmaadvisory.com/"], impressions=2, position=12.0),             # under floor
+        row(["ai for hvac", "https://fihmaadvisory.com/blog/z"], impressions=70, position=19.9),
     ]
     ideas = W.post_ideas(rows)
     assert [r["keys"][0] for r in ideas] == ["ai for hvac", "ai consultant nj"]
-    assert ideas[1]["keys"][1] == "https://fihmaadvisory.com/"
+    assert ideas[1]["keys"][1] == "https://fihmaadvisory.com/" and ideas[1]["competing_pages"] == 2
+    assert "compete" in W.idea_action(ideas[1]) and "section" in W.idea_action(ideas[0])
+
+
+def test_ctr_fixes():
+    rows = [row(["a", "/p"], clicks=0, impressions=100, position=3.0),
+            row(["b", "/p"], clicks=10, impressions=100, position=3.0),
+            row(["c", "/p"], clicks=0, impressions=100, position=9.0)]
+    assert [r["keys"][0] for r in W.ctr_fixes(rows)] == ["a"]
 
 
 def test_top_queries_sorted_by_clicks_then_impressions():
@@ -85,6 +94,12 @@ def test_due_exactly_seven_days_later():
     assert P.due_for_index_check([p1, p2], date(2026, 11, 26)) == [p1]
 
 
+def test_launch_checklist_runs_on_real_posts():
+    for post in P.all_posts(REPO / "blog"):
+        checks = {name: ok for name, ok, _ in P.launch_checklist(post, REPO)}
+        assert checks["In sitemap.xml"] and checks["Self-referencing canonical"] and checks["Exactly one H1"]
+
+
 def test_every_post_is_in_sitemap():
     urls = P.sitemap_urls(REPO / "sitemap.xml")
     for post in P.all_posts(REPO / "blog"):
@@ -94,10 +109,9 @@ def test_every_post_is_in_sitemap():
 # ---- AI mentions ---------------------------------------------------------------------------
 def test_mention_and_cite_detection():
     r = A.result("ChatGPT", "q", "Try Fihma Advisory in NYC.", ["https://www.fihmaadvisory.com/about"])
-    assert r["mentioned"] and r["cited"] and A.cell(r) == "Named + linked"
+    assert r["named"] and r["linked"]
     r = A.result("ChatGPT", "q", "Try Acme.", ["https://acme.com/x"])
-    assert not r["mentioned"] and A.cell(r) == "No" and r["domains"] == ["acme.com"]
-    assert A.cell(A.result("Perplexity", "q", status="skipped")) == "skipped"
+    assert not r["named"] and r["domains"] == ["acme.com"]
 
 
 def test_parse_openai_and_perplexity():
@@ -115,12 +129,34 @@ def test_flatten_ai_overview():
     assert "Fihma Advisory" in A.flatten_text(blocks)
 
 
-def test_ai_email_builds():
-    res = [A.result("ChatGPT", "q1", "Fihma is good", ["https://fihmaadvisory.com"]),
-           A.result("Perplexity", "q1", "Acme", ["https://acme.com"]),
-           A.result("Google AI Overview", "q1", status="skipped", note="no SERPAPI_KEY")]
-    subject, html, _ = A.build_email(res, "December 2026")
-    assert "1 of 2" in subject and "acme.com" in html and "Not checked" in html
+def _runs():
+    t = "Small business AI consultant"
+    return [A.result("ChatGPT", "q1", "Fihma is good", ["https://fihmaadvisory.com"], topic=t),
+            A.result("ChatGPT", "q1", "Acme", ["https://acme.com"], topic=t),
+            A.result("ChatGPT", "q1", "Acme again", ["https://acme.com"], topic=t),
+            A.result("Perplexity", "q1", status="skipped", note="no PERPLEXITY_API_KEY", topic=t),
+            A.result("Google AI Overview", "q1", status="none", topic=t, organic_rank=7),
+            A.result("ChatGPT", "What is Fihma Advisory?", "Fihma Advisory is...", topic="Brand check")]
+
+
+def test_aggregate_reports_rates():
+    agg = A.aggregate(_runs())
+    assert A.cell(agg[("q1", "ChatGPT")]) == "named 1/3, linked 1/3"
+    assert A.cell(agg[("q1", "Perplexity")]) == "skipped"
+    assert A.cell(agg[("q1", "Google AI Overview")]) == "no AI answer"
+
+
+def test_brand_check_excluded_from_headline_and_history_roundtrip(tmp_path):
+    subject, html, _ = A.build_email(_runs(), "December 2026")
+    assert "named in 1 of 3" in subject           # brand-check prompt isn't counted
+    assert "acme.com" in html and "#7" in html and "Not checked" in html
+    path = str(tmp_path / "h.csv")
+    A.save_history(A.history_rows(A.aggregate(_runs()), "2026-12"), "2026-12", path)
+    A.save_history(A.history_rows(A.aggregate(_runs()), "2027-01"), "2027-01", path)
+    month, rows = A.previous_month_rows(A.load_history(path), "2027-01")
+    assert month == "2026-12" and rows
+    subject, html, _ = A.build_email(_runs(), "January 2027", "December", rows)
+    assert "(was 1/3)" in html
 
 
 # ---- guard ---------------------------------------------------------------------------------

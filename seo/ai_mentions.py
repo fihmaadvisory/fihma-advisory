@@ -1,16 +1,19 @@
 """Monthly check: do ChatGPT, Perplexity and Google AI Overviews mention Fihma Advisory when
-someone searches for an AI consultant? Asks each engine the searches in config.AI_QUERIES
-and emails a grid of who mentions/cites Fihma, plus which sites they cite instead.
+someone asks for an AI consultant? Follows the ai-seo skill's DIY audit: a fixed, versioned
+portfolio of buyer prompts (config.AI_PROMPTS), each run several times per engine because AI
+answers vary, reported as a rate ("named 2/3") by topic, with last month alongside.
 
 ChatGPT is checked through the OpenAI API with web search on, which is close to (not identical
 to) what the ChatGPT app answers. Any engine without an API key is skipped and marked so."""
 from __future__ import annotations
 
+import csv
 import json
 import os
 import re
-from collections import Counter
+from collections import Counter, defaultdict
 from datetime import datetime
+from pathlib import Path
 from urllib.parse import urlparse
 
 import requests
@@ -20,6 +23,8 @@ from . import html as H
 from .mailer import preview_or_send
 
 TIMEOUT = 120
+ENGINE_NAMES = ["ChatGPT", "Perplexity", "Google AI Overview"]
+HISTORY_FIELDS = ["month", "portfolio_version", "topic", "prompt", "engine", "runs", "named", "linked"]
 
 
 # ---- pure helpers (tested) ----------------------------------------------------------------
@@ -37,23 +42,23 @@ def cites_brand(urls: list[str], brand_domain: str = C.BRAND_DOMAIN) -> bool:
     return any(domain(u) == brand_domain or domain(u).endswith("." + brand_domain) for u in urls)
 
 
-def excerpt(text: str, terms: list[str] = C.BRAND_TERMS, width: int = 160) -> str:
+def excerpt(text: str, terms: list[str] = C.BRAND_TERMS, width: int = 200) -> str:
     low = (text or "").lower()
     for t in terms:
         i = low.find(t.lower())
         if i >= 0:
-            s = max(0, i - width // 2)
+            s = max(0, i - width // 3)
             return ("..." if s else "") + re.sub(r"\s+", " ", text[s:s + width]).strip() + "..."
     return ""
 
 
-def result(engine: str, query: str, text: str = "", urls: list[str] | None = None, status: str = "ok",
-           note: str = "", organic_rank: int | None = None) -> dict:
+def result(engine: str, prompt: str, text: str = "", urls: list[str] | None = None, status: str = "ok",
+           note: str = "", organic_rank: int | None = None, topic: str = "") -> dict:
     urls = urls or []
     return {
-        "engine": engine, "query": query, "status": status, "note": note,
-        "mentioned": mentions_brand(text) if status == "ok" else False,
-        "cited": cites_brand(urls) if status == "ok" else False,
+        "engine": engine, "prompt": prompt, "topic": topic, "status": status, "note": note,
+        "named": mentions_brand(text) if status == "ok" else False,
+        "linked": cites_brand(urls) if status == "ok" else False,
         "domains": list(dict.fromkeys(domain(u) for u in urls if u))[:8],
         "excerpt": excerpt(text), "organic_rank": organic_rank,
     }
@@ -71,36 +76,80 @@ def flatten_text(node) -> str:
     return ""
 
 
-def cell(r: dict) -> str:
-    if r["status"] == "skipped":
-        return "skipped"
-    if r["status"] == "error":
+def aggregate(results: list[dict]) -> dict[tuple[str, str], dict]:
+    """(prompt, engine) -> {topic, runs (answered), named, linked, status, no_answer}."""
+    agg: dict[tuple[str, str], dict] = {}
+    for r in results:
+        a = agg.setdefault((r["prompt"], r["engine"]), {
+            "topic": r["topic"], "runs": 0, "named": 0, "linked": 0, "no_answer": 0, "statuses": set(), "note": ""})
+        a["statuses"].add(r["status"])
+        a["note"] = a["note"] or r["note"]
+        if r["status"] == "ok":
+            a["runs"] += 1
+            a["named"] += r["named"]
+            a["linked"] += r["linked"]
+        elif r["status"] == "none":
+            a["no_answer"] += 1
+    return agg
+
+
+def cell(a: dict | None) -> str:
+    if not a:
+        return ""
+    if a["runs"] == 0:
+        if "skipped" in a["statuses"]:
+            return "skipped"
+        if "none" in a["statuses"]:
+            return "no AI answer"
         return "error"
-    if r["status"] == "none":
-        return "no AI answer"
-    if r["mentioned"] and r["cited"]:
-        return "Named + linked"
-    if r["mentioned"]:
-        return "Named"
-    if r["cited"]:
-        return "Linked"
-    return "No"
+    parts = [f"named {a['named']}/{a['runs']}"]
+    if a["linked"]:
+        parts.append(f"linked {a['linked']}/{a['runs']}")
+    return ", ".join(parts)
+
+
+def topic_rates(rows: list[dict], exclude_topics: tuple[str, ...] = ("Brand check",)) -> dict[tuple[str, str], tuple[int, int]]:
+    """(topic, engine) -> (named, runs) from aggregated rows or history rows."""
+    out: dict[tuple[str, str], list[int]] = defaultdict(lambda: [0, 0])
+    for r in rows:
+        if r["topic"] in exclude_topics:
+            continue
+        k = (r["topic"], r["engine"])
+        out[k][0] += int(r["named"])
+        out[k][1] += int(r["runs"])
+    return {k: (v[0], v[1]) for k, v in out.items()}
+
+
+def rate(pair: tuple[int, int] | None) -> str:
+    if not pair or pair[1] == 0:
+        return "-"
+    return f"{pair[0]}/{pair[1]}"
+
+
+def history_rows(agg: dict, month: str) -> list[dict]:
+    return [{"month": month, "portfolio_version": C.PORTFOLIO_VERSION, "topic": a["topic"], "prompt": p,
+             "engine": e, "runs": a["runs"], "named": a["named"], "linked": a["linked"]}
+            for (p, e), a in agg.items() if a["runs"]]
+
+
+def previous_month_rows(history: list[dict], month: str) -> tuple[str | None, list[dict]]:
+    """Latest earlier month with the same portfolio version (so comparisons are like for like)."""
+    same = [r for r in history if str(r.get("portfolio_version")) == str(C.PORTFOLIO_VERSION) and r["month"] < month]
+    if not same:
+        return None, []
+    last = max(r["month"] for r in same)
+    return last, [r for r in same if r["month"] == last]
 
 
 # ---- engines ------------------------------------------------------------------------------
-def ask_chatgpt(query: str) -> dict:
-    key = os.environ.get("OPENAI_API_KEY")
-    if not key:
-        return result("ChatGPT", query, status="skipped", note="no OPENAI_API_KEY")
-    r = requests.post(
-        "https://api.openai.com/v1/responses",
-        headers={"Authorization": f"Bearer {key}"},
-        json={"model": C.OPENAI_MODEL, "tools": [{"type": "web_search"}], "input": query},
-        timeout=TIMEOUT,
-    )
+def ask_chatgpt(prompt: str) -> tuple[str, list[str], dict]:
+    key = os.environ["OPENAI_API_KEY"]
+    r = requests.post("https://api.openai.com/v1/responses", headers={"Authorization": f"Bearer {key}"},
+                      json={"model": C.OPENAI_MODEL, "tools": [{"type": "web_search"}], "input": prompt},
+                      timeout=TIMEOUT)
     r.raise_for_status()
     text, urls = parse_openai(r.json())
-    return result("ChatGPT", query, text, urls)
+    return text, urls, {}
 
 
 def parse_openai(data: dict) -> tuple[str, list[str]]:
@@ -115,19 +164,14 @@ def parse_openai(data: dict) -> tuple[str, list[str]]:
     return "\n".join(texts), urls
 
 
-def ask_perplexity(query: str) -> dict:
-    key = os.environ.get("PERPLEXITY_API_KEY")
-    if not key:
-        return result("Perplexity", query, status="skipped", note="no PERPLEXITY_API_KEY")
-    r = requests.post(
-        "https://api.perplexity.ai/chat/completions",
-        headers={"Authorization": f"Bearer {key}"},
-        json={"model": C.PERPLEXITY_MODEL, "messages": [{"role": "user", "content": query}]},
-        timeout=TIMEOUT,
-    )
+def ask_perplexity(prompt: str) -> tuple[str, list[str], dict]:
+    key = os.environ["PERPLEXITY_API_KEY"]
+    r = requests.post("https://api.perplexity.ai/chat/completions", headers={"Authorization": f"Bearer {key}"},
+                      json={"model": C.PERPLEXITY_MODEL, "messages": [{"role": "user", "content": prompt}]},
+                      timeout=TIMEOUT)
     r.raise_for_status()
     text, urls = parse_perplexity(r.json())
-    return result("Perplexity", query, text, urls)
+    return text, urls, {}
 
 
 def parse_perplexity(data: dict) -> tuple[str, list[str]]:
@@ -137,13 +181,16 @@ def parse_perplexity(data: dict) -> tuple[str, list[str]]:
     return text, list(dict.fromkeys(urls))
 
 
-def ask_ai_overview(query: str) -> dict:
-    key = os.environ.get("SERPAPI_KEY")
-    if not key:
-        return result("Google AI Overview", query, status="skipped", note="no SERPAPI_KEY")
+class NoAnswer(Exception):
+    def __init__(self, organic_rank):
+        self.organic_rank = organic_rank
+
+
+def ask_ai_overview(prompt: str) -> tuple[str, list[str], dict]:
+    key = os.environ["SERPAPI_KEY"]
     base = {"api_key": key, "no_cache": "true"}
     r = requests.get("https://serpapi.com/search.json", params={
-        **base, "engine": "google", "q": query, "location": C.AI_OVERVIEW_LOCATION, "gl": "us", "hl": "en",
+        **base, "engine": "google", "q": prompt, "location": C.AI_OVERVIEW_LOCATION, "gl": "us", "hl": "en",
     }, timeout=TIMEOUT)
     r.raise_for_status()
     data = r.json()
@@ -156,11 +203,10 @@ def ask_ai_overview(query: str) -> dict:
         r2.raise_for_status()
         aio = r2.json().get("ai_overview") or aio
     if not aio or not (aio.get("text_blocks") or aio.get("references")):
-        return result("Google AI Overview", query, status="none", organic_rank=rank)
-    text = flatten_text(aio.get("text_blocks", []))
-    urls = [ref.get("link", "") for ref in aio.get("references", [])]
-    refs_text = " ".join(f"{ref.get('title', '')} {ref.get('source', '')}" for ref in aio.get("references", []))
-    return result("Google AI Overview", query, f"{text} {refs_text}", urls, organic_rank=rank)
+        raise NoAnswer(rank)
+    refs = aio.get("references", [])
+    text = flatten_text(aio.get("text_blocks", [])) + " " + " ".join(f"{x.get('title', '')} {x.get('source', '')}" for x in refs)
+    return text, [x.get("link", "") for x in refs], {"organic_rank": rank}
 
 
 def organic_rank(data: dict) -> int | None:
@@ -170,69 +216,127 @@ def organic_rank(data: dict) -> int | None:
     return None
 
 
-ENGINES = [("ChatGPT", ask_chatgpt), ("Perplexity", ask_perplexity), ("Google AI Overview", ask_ai_overview)]
+ENGINES = {"ChatGPT": (ask_chatgpt, "OPENAI_API_KEY"),
+           "Perplexity": (ask_perplexity, "PERPLEXITY_API_KEY"),
+           "Google AI Overview": (ask_ai_overview, "SERPAPI_KEY")}
 
 
-def run_all(queries: list[str] = C.AI_QUERIES) -> list[dict]:
+def run_all(prompts=C.AI_PROMPTS) -> list[dict]:
     out = []
-    for q in queries:
-        for name, fn in ENGINES:
-            try:
-                out.append(fn(q))
-            except Exception as e:
-                out.append(result(name, q, status="error", note=str(e)[:200]))
+    for topic, prompt in prompts:
+        for name, (fn, env) in ENGINES.items():
+            if not os.environ.get(env):
+                out.append(result(name, prompt, status="skipped", note=f"no {env}", topic=topic))
+                continue
+            for _ in range(C.RUNS_PER_PROMPT.get(name, 1)):
+                try:
+                    text, urls, extra = fn(prompt)
+                    out.append(result(name, prompt, text, urls, topic=topic, **extra))
+                except NoAnswer as e:
+                    out.append(result(name, prompt, status="none", topic=topic, organic_rank=e.organic_rank))
+                except Exception as e:
+                    out.append(result(name, prompt, status="error", note=str(e)[:200], topic=topic))
     return out
 
 
+# ---- history (kept on the seo-data branch so it survives between monthly runs) ------------
+def load_history(path: str = C.HISTORY_FILE) -> list[dict]:
+    p = Path(path)
+    if not p.exists():
+        return []
+    with p.open() as f:
+        return list(csv.DictReader(f))
+
+
+def save_history(rows: list[dict], month: str, path: str = C.HISTORY_FILE) -> None:
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    kept = [r for r in load_history(path) if r["month"] != month]  # a rerun replaces this month
+    with p.open("w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=HISTORY_FIELDS)
+        w.writeheader()
+        w.writerows(kept + rows)
+
+
 # ---- email --------------------------------------------------------------------------------
-def build_email(results: list[dict], month: str) -> tuple[str, str, str]:
-    engines = [n for n, _ in ENGINES]
-    ok = [r for r in results if r["status"] == "ok"]
-    hits = [r for r in ok if r["mentioned"] or r["cited"]]
-    subject = f"Fihma AI visibility ({month}): mentioned in {len(hits)} of {len(ok)} AI answers"
+def build_email(results: list[dict], month_label: str, prev_label: str | None = None,
+                prev_rows: list[dict] | None = None) -> tuple[str, str, str]:
+    agg = aggregate(results)
+    prompts = list(dict.fromkeys((r["topic"], r["prompt"]) for r in results))
+    core = [(p, e, a) for (p, e), a in agg.items() if a["topic"] != "Brand check" and a["runs"]]
+    named = sum(a["named"] for *_, a in core)
+    runs = sum(a["runs"] for *_, a in core)
+    subject = f"Fihma AI visibility ({month_label}): named in {named} of {runs} AI answers"
 
+    body = [H.p(f"Each prompt was asked {C.RUNS_PER_PROMPT['ChatGPT']}x to ChatGPT and Perplexity and "
+                f"{C.RUNS_PER_PROMPT['Google AI Overview']}x to Google (AI answers change run to run, so read these "
+                "as rates). <b>Named</b> = the answer mentions Fihma; <b>linked</b> = it cites fihmaadvisory.com. "
+                f"Prompt list version {C.PORTFOLIO_VERSION}.")]
+
+    now_t = topic_rates([{"topic": a["topic"], "engine": e, "named": a["named"], "runs": a["runs"]} for p, e, a in core])
+    prev_t = topic_rates(prev_rows or [])
+    body.append(H.h2("By topic" + (f" (vs {prev_label})" if prev_label else "")))
+    topics = list(dict.fromkeys(t for t, _ in prompts if t != "Brand check"))
+    rows = []
+    for t in topics:
+        row = [t]
+        for e in ENGINE_NAMES:
+            cur = rate(now_t.get((t, e)))
+            row.append(cur + (f" (was {rate(prev_t.get((t, e)))})" if prev_label else ""))
+        rows.append(row)
+    body.append(H.table(["Topic", *ENGINE_NAMES], rows))
+
+    body.append(H.h2("Every prompt"))
     grid = []
-    for q in dict.fromkeys(r["query"] for r in results):
-        row = [q]
-        aio_rank = None
-        for e in engines:
-            r = next((x for x in results if x["query"] == q and x["engine"] == e), None)
-            row.append(cell(r) if r else "")
-            if r and e == "Google AI Overview":
-                aio_rank = r.get("organic_rank")
-        row.append(aio_rank if aio_rank else "not top 10")
-        grid.append(row)
+    for topic, prompt in prompts:
+        rank = next((r["organic_rank"] for r in results if r["prompt"] == prompt and r.get("organic_rank")), None)
+        grid.append([prompt, *[cell(agg.get((prompt, e))) for e in ENGINE_NAMES],
+                     f"#{rank}" if rank else "not top 10"])
+    body.append(H.table(["Prompt", *ENGINE_NAMES, "Google organic"], grid))
 
-    competitors = Counter(d for r in ok for d in r["domains"] if d != C.BRAND_DOMAIN).most_common(12)
-    body = [H.p(f"Each search below was asked to each engine on {month}. "
-                "<b>Named</b> = the answer says Fihma; <b>Linked</b> = it cites fihmaadvisory.com.")]
-    body.append(H.table(["Search", *engines, "Google organic rank"], grid))
-    quotes = [r for r in hits if r["excerpt"]]
+    quotes = {}
+    for r in results:
+        if r["excerpt"] and (r["engine"], r["prompt"]) not in quotes:
+            quotes[(r["engine"], r["prompt"])] = r["excerpt"]
     if quotes:
-        body.append(H.h2("What they said about Fihma"))
-        body.append(H.table(["Engine", "Search", "Excerpt"], [[r["engine"], r["query"], r["excerpt"]] for r in quotes],
+        body.append(H.h2("What the answers say about Fihma"))
+        body.append(H.p("Check these for anything wrong about pricing, services or location; if an answer is wrong, "
+                        "the page that should state that fact isn't saying it plainly.", muted=True))
+        body.append(H.table(["Engine", "Prompt", "Excerpt"], [[e, p, q] for (e, p), q in quotes.items()],
                             align_right_from=99))
-    body.append(H.h2("Sites the AI answers cite most (who you're competing with)"))
+
+    competitors = Counter(d for r in results if r["status"] == "ok" and not r["named"]
+                          for d in r["domains"] if d != C.BRAND_DOMAIN).most_common(15)
+    body.append(H.h2("Sites cited when Fihma wasn't named"))
+    body.append(H.p("These pages are where to get listed, quoted or reviewed (directories, roundups, "
+                    "review sites), and the formats worth matching.", muted=True))
     body.append(H.table(["Site", "Times cited"], [[d, n] for d, n in competitors]))
+
     skipped = sorted({f"{r['engine']} ({r['note']})" for r in results if r["status"] in ("skipped", "error")})
     if skipped:
         body.append(H.p("Not checked this month: " + "; ".join(skipped), muted=True))
 
-    text = [subject, ""] + [f"- {row[0]}: " + ", ".join(f"{e}={v}" for e, v in zip(engines, row[1:])) for row in grid]
+    text = [subject, ""] + [f"- {row[0]}: " + ", ".join(f"{e}={v}" for e, v in zip(ENGINE_NAMES, row[1:4]))
+                            for row in grid]
     return subject, H.WRAP.format(body="".join(body)), "\n".join(text)
 
 
 def main() -> None:
-    month = datetime.now(C.TZ).strftime("%B %Y")
-    results = run_all()
-    if all(r["status"] == "skipped" for r in results):
+    now = datetime.now(C.TZ)
+    month = now.strftime("%Y-%m")
+    if not any(os.environ.get(env) for _, env in ENGINES.values()):
         print("No AI engine keys set (OPENAI_API_KEY, PERPLEXITY_API_KEY, SERPAPI_KEY); nothing to check.")
         return
+    results = run_all()
     os.makedirs("out", exist_ok=True)
     with open("out/ai_mentions.json", "w") as f:
         json.dump(results, f, indent=2)
-    subject, html, text = build_email(results, month)
+    prev_month, prev_rows = previous_month_rows(load_history(), month)
+    prev_label = datetime.strptime(prev_month, "%Y-%m").strftime("%B") if prev_month else None
+    subject, html, text = build_email(results, now.strftime("%B %Y"), prev_label, prev_rows)
     preview_or_send(subject, html, text, C.RECIPIENTS)
+    if os.environ.get("DRY_RUN", "").lower() != "true":
+        save_history(history_rows(aggregate(results), month), month)
 
 
 if __name__ == "__main__":

@@ -27,24 +27,43 @@ TOP_QUERIES = 10
 POST_IDEA_POSITION = (8.0, 20.0)   # average position range worth writing a post for
 POST_IDEA_WINDOW_DAYS = 28         # look at 4 weeks so low-volume searches still show up
 POST_IDEA_LIMIT = 15
+POST_IDEA_MIN_IMPRESSIONS = 10     # raise to ~100 once the site has real traffic (seo-audit "striking distance" floor)
+# "Weak click-through": ranking near the top but few clicks, so the title/description needs work.
+CTR_FIX_MAX_POSITION = 5.0
+CTR_FIX_MIN_IMPRESSIONS = 30
+CTR_FIX_MAX_CTR = 0.03
 RECENT_POST_DAYS = 60              # weekly email also lists index status of posts this new
 
 # Index check: inspect each blog post this many days after its datePublished.
 INDEX_CHECK_AFTER_DAYS = 7
 
-# Monthly AI mention check
+# Monthly AI mention check (method from the ai-seo skill: a small fixed portfolio of buyer
+# prompts across intent families, each run several times per engine, reported as a rate).
 BRAND_TERMS = ["fihma"]            # a mention = any of these in the answer text (case-insensitive)
 BRAND_DOMAIN = "fihmaadvisory.com"
-AI_QUERIES = [
-    "AI consultant for small business",
-    "AI consultant for small business NYC",
-    "AI consulting firm for small businesses in New Jersey",
-    "best AI consultants for small businesses",
-    "who can help my small business set up AI",
-    "AI automation consultant for logistics and 3PL companies",
-    "AI consultant for trades and field service businesses",
+# Bump the version whenever AI_PROMPTS changes; month-over-month comparisons only use the same version.
+PORTFOLIO_VERSION = 1
+# (topic, prompt). Topics group prompts for scoring. "Brand check" prompts are controls: Fihma should
+# always appear there; if they drop, the engine changed, not your SEO. They also show what AI says about you.
+AI_PROMPTS = [
+    ("Small business AI consultant", "AI consultant for small business"),
+    ("Small business AI consultant", "best AI consulting firms for small businesses in New York"),
+    ("Small business AI consultant", "AI consultant for small business in New Jersey"),
+    ("Small business AI consultant", "who can help my small business set up AI tools"),
+    ("Problem research", "how can a small business owner use AI to cut down on admin work"),
+    ("Problem research", "how do I connect QuickBooks, email and my operations software so I stop entering data twice"),
+    ("Problem research", "is it worth replacing expensive business software with custom AI tools"),
+    ("Logistics and trades", "AI consultant for logistics and 3PL companies"),
+    ("Logistics and trades", "AI automation for trades and field service businesses"),
+    ("Logistics and trades", "how are small warehouses and distributors using AI"),
+    ("Pricing and validation", "how much does an AI consultant cost for a small business"),
+    ("Pricing and validation", "what should I look for when hiring an AI consultant for my business"),
+    ("Brand check", "What is Fihma Advisory?"),
+    ("Brand check", "Is Fihma Advisory a good AI consultant for small businesses?"),
 ]
-# Google AI Overviews are checked from this location (SerpApi).
+RUNS_PER_PROMPT = {"ChatGPT": 3, "Perplexity": 3, "Google AI Overview": 1}  # AI answers vary run to run;
+# Google AI Overviews are steadier and SerpApi's free plan allows 50 searches an hour, so 1 run there.
 AI_OVERVIEW_LOCATION = "New York,New York,United States"
 OPENAI_MODEL = os.environ.get("OPENAI_MODEL") or "gpt-5"
 PERPLEXITY_MODEL = os.environ.get("PERPLEXITY_MODEL") or "sonar-pro"
+HISTORY_FILE = os.environ.get("AI_HISTORY_FILE") or "seo-data/ai_mentions_history.csv"

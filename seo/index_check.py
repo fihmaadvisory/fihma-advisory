@@ -11,14 +11,17 @@ from . import config as C
 from . import html as H
 from .gsc import GSC, index_summary
 from .mailer import preview_or_send
-from .posts import Post, all_posts, due_for_index_check, sitemap_urls
+from .posts import Post, all_posts, due_for_index_check, launch_checklist, sitemap_urls
 
+# Per the seo-audit skill: request indexing once at launch; resubmitting doesn't speed anything up.
+# If a post still isn't indexed, fix the cause (links, sitemap, thin content) rather than resubmitting.
 NEXT_STEPS = {
-    "Discovered - currently not indexed": "Google knows the URL but hasn't crawled it. Request indexing and "
-                                          "link to the post from the homepage or another post.",
-    "Crawled - currently not indexed": "Google crawled it and chose not to index it yet. Usually a thin or "
-                                       "duplicate-feeling page: add depth, internal links, then request indexing.",
-    "URL is unknown to Google": "Google hasn't found it. Check it's in sitemap.xml, then request indexing.",
+    "Discovered - currently not indexed": "Google knows the URL but hasn't crawled it yet. Usually too few "
+                                          "internal links: link it from the homepage and 2+ related pages.",
+    "Crawled - currently not indexed": "Google crawled it and chose not to index it. Usually thin or "
+                                       "duplicate-feeling: add original detail (numbers, steps, quotes) and links to it.",
+    "URL is unknown to Google": "Google hasn't found it. Make sure it's in sitemap.xml and linked from other pages, "
+                                "then request indexing once in Search Console.",
 }
 
 
@@ -29,8 +32,18 @@ def advice(summary: dict, in_sitemap: bool) -> str:
     if not in_sitemap:
         tips.append("It is missing from sitemap.xml; add it.")
     tips.append(NEXT_STEPS.get(summary.get("coverage", ""),
-                               "Open it in Search Console URL Inspection and click Request indexing."))
+                               "Request indexing once in Search Console URL Inspection; if it was already "
+                               "requested, fix links and content instead of resubmitting."))
     return " ".join(tips)
+
+
+def checklist_html(post: Post) -> str:
+    if not post.path:
+        return ""
+    items = launch_checklist(post)
+    rows = [[name, "Yes" if ok else "Fix", detail] for name, ok, detail in items]
+    return H.p(f"<b>{post.title}</b>: new-post checklist") + H.table(["Check", "OK?", "Detail"], rows,
+                                                                     align_right_from=99)
 
 
 def pick_posts(posts: list[Post], today) -> list[Post]:
@@ -65,7 +78,8 @@ def main() -> None:
     verdict = "all indexed" if not not_indexed else f"{not_indexed} not indexed yet"
     subject = f"Fihma blog index check: {verdict}"
     body = (H.p(f"Index status {C.INDEX_CHECK_AFTER_DAYS} days after publishing, straight from Search Console.")
-            + H.table(["Post", "Google status", "Last crawl", "What to do", ""], rows, align_right_from=99))
+            + H.table(["Post", "Google status", "Last crawl", "What to do", ""], rows, align_right_from=99)
+            + H.h2("Launch checklist") + "".join(checklist_html(p) for p in posts))
     preview_or_send(subject, H.WRAP.format(body=body), subject + "\n\n" + "\n".join(text), C.RECIPIENTS)
 
 

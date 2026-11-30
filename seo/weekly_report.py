@@ -48,18 +48,45 @@ def top_queries(rows: list[dict], limit: int = C.TOP_QUERIES) -> list[dict]:
     return ranked[:limit]
 
 
+def pages_per_query(rows: list[dict]) -> dict[str, int]:
+    out: dict[str, int] = {}
+    for r in rows:
+        out[r["keys"][0]] = out.get(r["keys"][0], 0) + 1
+    return out
+
+
 def post_ideas(rows: list[dict], lo: float = C.POST_IDEA_POSITION[0], hi: float = C.POST_IDEA_POSITION[1],
-               limit: int = C.POST_IDEA_LIMIT) -> list[dict]:
-    """Rows keyed (query, page) with average position in [lo, hi], most impressions first.
-    A query that ranks with several pages is listed once, with its best-ranking page."""
+               limit: int = C.POST_IDEA_LIMIT, min_impr: int = C.POST_IDEA_MIN_IMPRESSIONS) -> list[dict]:
+    """'Striking distance' (seo-audit skill): (query, page) rows at average position lo-hi with enough
+    impressions, most impressions first. One row per query, keeping its biggest page; the row gets
+    'competing_pages' > 1 when several of your pages rank for the same query (cannibalization)."""
+    counts = pages_per_query(rows)
     best: dict[str, dict] = {}
     for r in rows:
-        if not lo <= r.get("position", 0) <= hi:
+        if not lo <= r.get("position", 0) <= hi or r.get("impressions", 0) < min_impr:
             continue
         q = r["keys"][0]
         if q not in best or r.get("impressions", 0) > best[q].get("impressions", 0):
-            best[q] = r
+            best[q] = {**r, "competing_pages": counts.get(q, 1)}
     return sorted(best.values(), key=lambda r: (-r.get("impressions", 0), r.get("position", 99)))[:limit]
+
+
+def idea_action(r: dict) -> str:
+    """The smallest change likely to close the gap (seo-audit rankings-push)."""
+    page = r["keys"][1].replace(C.SITE_URL, "") or "/"
+    if r.get("competing_pages", 1) > 1:
+        return f"{r['competing_pages']} of your pages compete for this. Pick one, merge the other into it."
+    if page.startswith("/blog/") and page != "/blog/":
+        return "Add a section answering this to the post, put the answer in its first lines, link to it from 3+ pages."
+    return "Write a post that answers this directly and link it from this page."
+
+
+def ctr_fixes(rows: list[dict], max_pos: float = C.CTR_FIX_MAX_POSITION, min_impr: int = C.CTR_FIX_MIN_IMPRESSIONS,
+              max_ctr: float = C.CTR_FIX_MAX_CTR) -> list[dict]:
+    """Ranking near the top but rarely clicked: rewrite the title and description only."""
+    hits = [r for r in rows if r.get("position", 99) <= max_pos and r.get("impressions", 0) >= min_impr
+            and (r.get("clicks", 0) / r["impressions"]) < max_ctr]
+    return sorted(hits, key=lambda r: -r["impressions"])[:10]
 
 
 def pct_change(now: float, before: float) -> str:
@@ -108,7 +135,8 @@ def chart_png(series: list[tuple[date, int, int]]) -> bytes:
 
 # ---- email -------------------------------------------------------------------------------
 def build_email(today: date, daily: list[tuple[date, int, int]], week: dict, prev: dict,
-                top: list[dict], ideas: list[dict], recent_index: list[tuple], dates: dict) -> tuple[str, str, str]:
+                top: list[dict], ideas: list[dict], recent_index: list[tuple], dates: dict,
+                fixes: list[dict] | None = None) -> tuple[str, str, str]:
     rng = f"{dates['week_start']:%b %-d} to {dates['end']:%b %-d}"
     subject = f"Fihma SEO weekly: {week['clicks']} clicks, {week['impressions']} impressions ({rng})"
 
@@ -137,14 +165,25 @@ def build_email(today: date, daily: list[tuple[date, int, int]], week: dict, pre
 
     lo, hi = C.POST_IDEA_POSITION
     body.append(H.h2(f"Post ideas: searches at positions {lo:.0f} to {hi:.0f}"))
-    body.append(H.p(f"Google already shows you for these (last {C.POST_IDEA_WINDOW_DAYS} days) but not near the top. "
-                    "A post that answers the search directly, linked from the page shown, is the fastest way up.",
-                    muted=True))
+    body.append(H.p(f"Google already shows you for these (last {C.POST_IDEA_WINDOW_DAYS} days, at least "
+                    f"{C.POST_IDEA_MIN_IMPRESSIONS} impressions) but not near the top, so they're the cheapest wins. "
+                    "Before writing, open the 3 results above you and note why each one wins. After a change, "
+                    "give it 3-4 weeks before touching that page again.", muted=True))
     body.append(H.table(
-        ["Search", "Page shown now", "Impressions", "Avg position"],
-        [[r["keys"][0], r["keys"][1].replace(C.SITE_URL, "") or "/", int(r["impressions"]), f"{r['position']:.1f}"]
-         for r in ideas],
+        ["Search", "Page shown now", "Impressions", "Avg position", "Next step"],
+        [[r["keys"][0], r["keys"][1].replace(C.SITE_URL, "") or "/", int(r["impressions"]), f"{r['position']:.1f}",
+          idea_action(r)] for r in ideas],
     ))
+
+    if fixes:
+        body.append(H.h2("Ranking near the top but few clicks"))
+        body.append(H.p("Change only the title and meta description on these pages, so you can tell if it worked.",
+                        muted=True))
+        body.append(H.table(
+            ["Search", "Page", "Impressions", "Click rate", "Avg position"],
+            [[r["keys"][0], r["keys"][1].replace(C.SITE_URL, "") or "/", int(r["impressions"]),
+              f"{r['clicks'] / r['impressions']:.1%}", f"{r['position']:.1f}"] for r in fixes],
+        ))
 
     if recent_index:
         body.append(H.h2(f"Blog posts from the last {C.RECENT_POST_DAYS} days: indexed?"))
@@ -172,7 +211,9 @@ def main() -> None:
     week = totals(gsc.query(d["week_start"], d["end"], ["date"]))
     prev = totals(gsc.query(d["prev_start"], d["prev_end"], ["date"]))
     top = top_queries(gsc.query(d["week_start"], d["end"], ["query"], row_limit=250))
-    ideas = post_ideas(gsc.query(d["ideas_start"], d["end"], ["query", "page"], row_limit=5000))
+    qp_rows = gsc.query(d["ideas_start"], d["end"], ["query", "page"], row_limit=5000)
+    ideas = post_ideas(qp_rows)
+    fixes = ctr_fixes(qp_rows)
 
     recent_index = []
     for post in all_posts():
@@ -182,7 +223,7 @@ def main() -> None:
             except Exception as e:  # one failed inspection shouldn't block the weekly email
                 recent_index.append((post, {"error": f"check failed: {e}"[:120], "indexed": False}))
 
-    subject, html, text = build_email(today, daily, week, prev, top, ideas, recent_index, d)
+    subject, html, text = build_email(today, daily, week, prev, top, ideas, recent_index, d, fixes)
     preview_or_send(subject, html, text, C.RECIPIENTS, {"chart": chart_png(daily)})
 
 
