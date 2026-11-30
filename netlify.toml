@@ -10,3 +10,10 @@
   from = "/classes.html"
   to = "/"
   status = 301
+
+# The seo/ folder holds the report scripts that run in GitHub Actions. Don't serve it on the site.
+[[redirects]]
+  from = "/seo/*"
+  to = "/404.html"
+  status = 404
+  force = true
