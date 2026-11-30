@@ -225,6 +225,9 @@ def build_email(results: list[dict], month: str) -> tuple[str, str, str]:
 def main() -> None:
     month = datetime.now(C.TZ).strftime("%B %Y")
     results = run_all()
+    if all(r["status"] == "skipped" for r in results):
+        print("No AI engine keys set (OPENAI_API_KEY, PERPLEXITY_API_KEY, SERPAPI_KEY); nothing to check.")
+        return
     os.makedirs("out", exist_ok=True)
     with open("out/ai_mentions.json", "w") as f:
         json.dump(results, f, indent=2)
