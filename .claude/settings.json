@@ -1,0 +1,35 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash",
+      "Edit",
+      "Write",
+      "Read",
+      "Glob",
+      "Grep",
+      "NotebookEdit",
+      "WebFetch",
+      "WebSearch",
+      "Agent",
+      "Skill",
+      "mcp__Business_Hub_Sam",
+      "mcp__Business_Hub_Morganne",
+      "mcp__Business_Hub_Nicole",
+      "mcp__Business_Hub_Erick",
+      "mcp__Business_Hub_Michael",
+      "mcp__Business_Hub_Clare",
+      "mcp__Business_Hub",
+      "mcp__Gmail",
+      "mcp__Google_Drive",
+      "mcp__Claude_Docs",
+      "mcp__Claude_Data",
+      "mcp__Meetings",
+      "mcp__Wispr_Flow",
+      "mcp__Shopify",
+      "mcp__Strava",
+      "mcp__claude-code-remote",
+      "mcp__apps",
+      "mcp__ccd_session"
+    ]
+  }
+}
