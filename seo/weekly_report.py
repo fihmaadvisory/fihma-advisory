@@ -261,14 +261,14 @@ def build_email(today: date, daily: list[tuple[date, int, int]], week: dict, pre
                         f"(Google shows {', '.join(pick['pages_now'])})."))
         if pick["related"]:
             body.append(H.p("Answer these in the same post: " + "; ".join(r["query"] for r in pick["related"]), muted=True))
-        body.append(H.p("A draft will be opened as a pull request on the site repo for you to review.", muted=True))
+        body.append(H.p("The full draft arrives in a separate review email Monday afternoon.", muted=True))
     else:
         body.append(H.p("No clear pick yet (not enough search data). Write about a question customers ask on calls.",
                         muted=True))
 
     if drops:
         body.append(H.h2("Posts slipping in Google"))
-        body.append(H.p("Last 28 days vs the 28 before. A refresh draft will be opened as a pull request.", muted=True))
+        body.append(H.p("Last 28 days vs the 28 before. Refresh drafts arrive in the Monday afternoon review email.", muted=True))
         body.append(H.table(["Post", "Impressions before / now", "Position before / now"],
                             [[page_path(d["url"]), f"{d['before']['impressions']:.0f} / {d['after']['impressions']:.0f}",
                               f"{d['before']['position']} / {d['after']['position'] or '-'}"] for d in drops]))
