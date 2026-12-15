@@ -1,14 +1,6 @@
 {
-  "date": "2026-12-07",
-  "topic_pick": {
-    "query": "does fynchconsulting.com have a blog",
-    "impressions": 5,
-    "position": 92.2,
-    "pages_now": [
-      "/blog"
-    ],
-    "related": []
-  },
+  "date": "2026-12-15",
+  "topic_pick": null,
   "refresh": [],
   "post_ideas": []
 }
