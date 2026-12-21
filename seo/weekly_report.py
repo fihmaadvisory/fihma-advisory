@@ -128,11 +128,38 @@ def topic_pick(rows: list[dict], already_picked: set[str] | None = None,
     related = sorted((a for a in by_query.values() if a is not best and len(words(a["query"]) & words(best["query"])) >= 1),
                      key=lambda a: -a["impressions"])[:8]
     return {
+        "source": "search data",
         "query": best["query"], "impressions": int(best["impressions"]),
         "position": round(best["pos_x_impr"] / best["impressions"], 1) if best["impressions"] else None,
         "pages_now": sorted(best["pages"]),
         "related": [{"query": a["query"], "impressions": int(a["impressions"])} for a in related],
     }
+
+
+def starter_pick(rows: list[dict], already_picked: set[str] | None = None,
+                 topics: list[tuple[str, list[str]]] | None = None) -> dict | None:
+    """Fallback when the search data has no pick: the first starter topic not picked before.
+    Any real searches that share words with it are added to its related list, so the post
+    still answers what people actually typed."""
+    already = {q.lower() for q in (already_picked or set())}
+    for query, related in (C.STARTER_TOPICS if topics is None else topics):
+        if query.lower() in already:
+            continue
+        seen = {query.lower(), *(r.lower() for r in related)}
+        real: dict[str, int] = {}
+        for r in rows:
+            q = r["keys"][0]
+            if q.lower() in seen or any(t in q.lower() for t in C.BRAND_TERMS):
+                continue
+            if len(words(q) & words(query)) >= 2:
+                real[q] = real.get(q, 0) + int(r.get("impressions", 0))
+        return {
+            "source": "starter list",
+            "query": query, "impressions": 0, "position": None, "pages_now": [],
+            "related": [{"query": q, "impressions": n} for q, n in sorted(real.items(), key=lambda x: -x[1])[:5]]
+                       + [{"query": q, "impressions": 0} for q in related],
+        }
+    return None
 
 
 def ranking_drops(now_rows: list[dict], prev_rows: list[dict]) -> list[dict]:
@@ -254,7 +281,13 @@ def build_email(today: date, daily: list[tuple[date, int, int]], week: dict, pre
         ))
 
     body.append(H.h2("Next week's post"))
-    if pick:
+    if pick and pick.get("source") == "starter list":
+        body.append(H.p(f"<b>{pick['query']}</b> (from the starter topic list: not enough search data yet "
+                        f"for a pick based on Google)."))
+        if pick["related"]:
+            body.append(H.p("Answer these in the same post: " + "; ".join(r["query"] for r in pick["related"]), muted=True))
+        body.append(H.p("A draft will be opened as a pull request on the site repo for you to review.", muted=True))
+    elif pick:
         pos = f", average position {pick['position']}" if pick.get("position") else ""
         body.append(H.p(f"<b>{pick['query']}</b>: {pick['impressions']} impressions in the last "
                         f"{C.TOPIC_PICK_WINDOW_DAYS} days{pos}, but no page on the site is about it "
@@ -263,7 +296,7 @@ def build_email(today: date, daily: list[tuple[date, int, int]], week: dict, pre
             body.append(H.p("Answer these in the same post: " + "; ".join(r["query"] for r in pick["related"]), muted=True))
         body.append(H.p("A draft will be opened as a pull request on the site repo for you to review.", muted=True))
     else:
-        body.append(H.p("No clear pick yet (not enough search data). Write about a question customers ask on calls.",
+        body.append(H.p("No pick: the starter topic list is used up. Add more topics to STARTER_TOPICS in seo/config.py.",
                         muted=True))
 
     if drops:
@@ -315,7 +348,7 @@ def main() -> None:
     hist = os.path.join(os.path.dirname(C.HISTORY_FILE) or ".", "topic_picks.txt")
     if os.path.exists(hist):
         picked_before = {line.split("\t", 1)[-1].strip() for line in open(hist) if line.strip()}
-    pick = topic_pick(qp_rows, picked_before)
+    pick = topic_pick(qp_rows, picked_before) or starter_pick(qp_rows, picked_before)
     r_end, r_mid = d["end"], d["end"] - timedelta(days=C.REFRESH_WINDOW_DAYS)
     drops = ranking_drops(gsc.query(r_mid + timedelta(days=1), r_end, ["page"], row_limit=1000),
                           gsc.query(r_mid - timedelta(days=C.REFRESH_WINDOW_DAYS - 1), r_mid, ["page"], row_limit=1000))

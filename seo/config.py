@@ -40,6 +40,32 @@ TOPIC_PICK_WINDOW_DAYS = 28
 TOPIC_PICK_MIN_IMPRESSIONS = 5
 NON_TOPIC_PAGES = {"/", "/about", "/blog", "/data", "/thank-you"}
 
+# Starter topics: used, in order, on weeks when the search data has no pick yet (a new site with
+# little Google traffic). Each is skipped once picked. Edit or reorder freely; add more any time.
+# (main search, related searches the same post should answer)
+STARTER_TOPICS = [
+    ("how can a small business use AI", ["ai for small business owners", "ai tools for small business",
+                                         "is ai worth it for a small business"]),
+    ("how much does an AI consultant cost", ["ai consultant cost for small business", "ai consulting pricing",
+                                             "is an ai consultant worth it"]),
+    ("how to use AI to cut admin work", ["ai for paperwork", "automate admin tasks small business",
+                                         "ai for invoices and emails"]),
+    ("how to stop entering data twice", ["connect quickbooks to other software", "automate data entry small business",
+                                         "sync quickbooks and email"]),
+    ("AI for logistics companies", ["ai for 3pl warehouses", "ai for small distributors",
+                                    "how are small warehouses using ai"]),
+    ("AI for field service businesses", ["ai for contractors", "ai for hvac and plumbing companies",
+                                         "ai scheduling and dispatch"]),
+    ("what to look for when hiring an AI consultant", ["questions to ask an ai consultant", "ai consultant red flags",
+                                                       "ai consultant vs software"]),
+    ("custom AI tools vs expensive business software", ["replace saas with custom tools", "cut software costs with ai",
+                                                        "build vs buy business software"]),
+    ("what is an AI audit for a small business", ["ai readiness assessment", "where to start with ai in my business",
+                                                  "ai audit checklist"]),
+    ("AI for small businesses in New Jersey", ["ai consultant new jersey", "ai consultant nyc small business",
+                                               "local ai help for small business"]),
+]
+
 # Post refresher: flag a blog post when its last 28 days are clearly worse than the 28 before.
 REFRESH_WINDOW_DAYS = 28
 REFRESH_MIN_PREV_IMPRESSIONS = 50   # ignore posts too small to judge

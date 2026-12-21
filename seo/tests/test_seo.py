@@ -188,6 +188,21 @@ def test_topic_pick_prefers_searches_without_a_dedicated_page():
     assert W.topic_pick(rows, {"ai for hvac companies"})["query"] == "ai for hvac dispatch"
 
 
+def test_starter_pick_used_when_search_data_has_no_pick():
+    S = "https://fihmaadvisory.com"
+    topics = [("how much does an AI consultant cost", ["ai consulting pricing"]),
+              ("AI for logistics companies", ["ai for 3pl warehouses"])]
+    rows = [row(["ai consultant cost nyc", S + "/"], impressions=2, position=40.0),
+            row(["fihma advisory ai consultant cost", S + "/"], impressions=3, position=1.0)]  # brand: skipped
+    assert W.topic_pick(rows) is None
+    pick = W.starter_pick(rows, set(), topics)
+    assert pick["source"] == "starter list" and pick["query"] == "how much does an AI consultant cost"
+    assert [r["query"] for r in pick["related"]] == ["ai consultant cost nyc", "ai consulting pricing"]
+    assert W.starter_pick(rows, {"How much does an AI consultant cost"}, topics)["query"] == "AI for logistics companies"
+    assert W.starter_pick(rows, {t for t, _ in topics}, topics) is None
+    assert W.starter_pick([])["query"] == W.C.STARTER_TOPICS[0][0]
+
+
 def test_ranking_drops():
     S = "https://fihmaadvisory.com/blog/"
     prev = [row([S + "a"], 10, 200, 6.0), row([S + "b"], 5, 100, 8.0), row([S + "c"], 1, 20, 9.0),
