@@ -14,6 +14,10 @@ Founded by brothers Max Fihma and Sam Fihma. Contact: max@fihmaadvisory.com, (20
 - [How a New Jersey 3PL owner saved 40 hours a week with AI](https://fihmaadvisory.com/blog/pez-logistics-ai-case-study): Pez Logistics, a 10 person warehouse and freight company, connected four systems and cut $15,000 a year in software.
 - [How an in-house RFP tool replaced $112K a year in vendors](https://fihmaadvisory.com/blog/rfp-automation-tool-case-study): RFP responses went from over a week to under 10 minutes.
 
+## Guides
+
+- [How can a small business use AI?](https://fihmaadvisory.com/blog/how-small-businesses-can-use-ai): the jobs AI handles well (inbox, quoting, follow up, data entry, cash flow), a real example, and how to start.
+
 ## About
 
 - [About the founders](https://fihmaadvisory.com/about)
